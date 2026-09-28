@@ -40,6 +40,8 @@ return {
 				"pyright",
 				"eslint",
 				"ruby_lsp",
+				"rust_analyzer",
+				"gopls",
 			},
 		})
 
@@ -48,6 +50,7 @@ return {
 				"prettier", -- prettier formatter
 				"stylua", -- lua formatter
 				"eslint_d",
+				"goimports",
 			},
 		})
 	end,

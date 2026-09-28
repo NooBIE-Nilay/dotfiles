@@ -5,7 +5,11 @@ return {
   opts = {
     options = {
       mode = "tabs",
-      seperator_style = "slant",
+      separator_style = "slant",
+      -- name tabs after their file, not the focused NvimTree window
+      custom_filter = function(bufnr)
+        return vim.bo[bufnr].filetype ~= "NvimTree"
+      end,
     },
   },
 }

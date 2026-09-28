@@ -56,6 +56,10 @@ return {
         theme = my_lualine_theme,
       },
       sections = {
+        lualine_c = {
+          { function() return vim.fn.fnamemodify(vim.fn.getcwd(), ":~") end, icon = "" },
+          { "filename", path = 1 },
+        },
         lualine_x = {
           {
             lazy_status.updates,

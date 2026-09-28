@@ -33,8 +33,8 @@ lua/noobie/
 ## Key Plugin Categories
 
 ### LSP & Language Support (Mason-managed)
-Installed servers: `ts_ls`, `html`, `cssls`, `tailwindcss`, `svelte`, `graphql`, `emmet_ls`, `prismals`, `pyright`, `ruby_lsp`, `lua_ls`
-Installed tools: `prettier`, `stylua`, `eslint_d`
+Installed servers: `ts_ls`, `html`, `cssls`, `tailwindcss`, `svelte`, `graphql`, `emmet_ls`, `prismals`, `pyright`, `ruby_lsp`, `lua_ls`, `rust_analyzer`, `gopls`
+Installed tools: `prettier`, `stylua`, `eslint_d`, `goimports`
 
 ### Core Keymaps to Know
 - `<leader>ff/fr/fs/fc` — Telescope: find files/recent/grep/word

@@ -55,6 +55,14 @@ return {
 				opts.desc = "Show documentation for what is under cursor"
 				keymap.set("n", "K", vim.lsp.buf.hover, opts) -- show documentation for what is under cursor
 
+				local client = vim.lsp.get_client_by_id(ev.data.client_id)
+				if client and client.name == "ts_ls" then
+					opts.desc = "Add missing imports"
+					keymap.set("n", "<leader>oi", function()
+						require("noobie.util.ts_imports").add_missing(ev.buf, client)
+					end, opts)
+				end
+
 				opts.desc = "Restart LSP"
 				keymap.set("n", "<leader>rs", ":LspRestart<CR>", opts) -- mapping to restart lsp if necessary
 
@@ -103,6 +111,23 @@ return {
 
 		vim.lsp.config("eslint", {
 			filetypes = { "html", "typescriptreact", "javascriptreact", "css", "sass", "scss", "less", "svelte" },
+		})
+
+		vim.lsp.config("rust_analyzer", {
+			settings = {
+				["rust-analyzer"] = {
+					check = { command = "clippy" },
+				},
+			},
+		})
+
+		vim.lsp.config("gopls", {
+			settings = {
+				gopls = {
+					staticcheck = true,
+					analyses = { unusedparams = true },
+				},
+			},
 		})
 
 		vim.lsp.config("lua_ls", {

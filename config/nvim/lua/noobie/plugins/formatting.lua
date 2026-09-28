@@ -38,12 +38,17 @@ return {
 				graphql = { "prettier" },
 				liquid = { "prettier" },
 				lua = { "stylua" },
+				rust = { "rustfmt" },
+				go = { "goimports" },
 			},
-			format_on_save = {
-				lsp_fallback = true,
-				async = false,
-				timeout_ms = 1000,
-			},
+			format_on_save = function(bufnr)
+				-- must run before formatting: ts_ls answers from stale state for a moment after any edit
+				local ts = vim.lsp.get_clients({ bufnr = bufnr, name = "ts_ls" })[1]
+				if ts then
+					require("noobie.util.ts_imports").add_missing(bufnr, ts)
+				end
+				return { lsp_fallback = true, async = false, timeout_ms = 1000 }
+			end,
 		})
 
 		vim.keymap.set({ "n", "v" }, "<leader>mp", function()
