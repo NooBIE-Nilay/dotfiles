@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Enable per repo: git config core.hooksPath ~/dotfiles/githooks
+
+root=$(git rev-parse --show-toplevel)
+fail=0
+
+patterns=(
+  'sk-ant-[A-Za-z0-9_-]{20,}'
+  'sk-[A-Za-z0-9]{32,}'
+  'gh[pousr]_[A-Za-z0-9]{30,}'
+  'github_pat_[A-Za-z0-9_]{30,}'
+  'xox[abpr]-[A-Za-z0-9-]{10,}'
+  'AKIA[0-9A-Z]{16}'
+  'AIza[0-9A-Za-z_-]{35}'
+  '(^|[^A-Za-z_"])(api_key|apikey|access_token|auth_token|secret|password)[[:space:]]*=[[:space:]]*[A-Za-z0-9_-]{16,}'
+  '-----BEGIN [A-Z ]*PRIVATE KEY'
+  'Bearer [A-Za-z0-9._-]{20,}'
+  '"(api_key|apiKey|token|access_token|session_token|secret|password)"[[:space:]]*:[[:space:]]*"[^"$[:space:]]{8,}"'
+  "export [A-Z0-9_]+=['\"]?[A-Za-z0-9._/+=-]{16,}"
+)
+regex=$(IFS='|'; echo "${patterns[*]}")
+
+while IFS= read -r file; do
+  hits=$(git diff --cached -U0 --no-color -- "$file" | grep -E '^\+[^+]' | grep -nE -- "$regex")
+  if [ -n "$hits" ]; then
+    echo "✗ $file looks like it contains a secret:"
+    echo "$hits" | cut -c1-60 | sed -E 's/([A-Za-z0-9_-]{6})[A-Za-z0-9._-]{8,}/\1…/g; s/^/    /'
+    fail=1
+  fi
+done < <(git diff --cached --name-only --diff-filter=ACM)
+
+secrets="$root/secrets.zsh"
+example="$root/secrets.zsh.example"
+if [ -f "$secrets" ] && [ -f "$example" ]; then
+  names() { grep -oE '^export [A-Z0-9_]+' "$1" | awk '{print $2}' | sort -u; }
+  missing=$(comm -23 <(names "$secrets") <(names "$example"))
+  if [ -n "$missing" ]; then
+    echo "✗ secrets.zsh.example is missing: $(echo $missing)"
+    echo "    Add each as: export NAME=''"
+    fail=1
+  fi
+fi
+
+mcp="$root/claude/mcp-servers.json"
+if [ -f "$mcp" ] && command -v jq >/dev/null && [ -f "$HOME/.claude.json" ]; then
+  extra=$(jq -r --slurpfile repo "$mcp" '(.mcpServers // {}) | keys[] | select(in($repo[0]) | not)' "$HOME/.claude.json" 2>/dev/null)
+  if [ -n "$extra" ]; then
+    echo "! MCP servers not in claude/mcp-servers.json: $(echo $extra)"
+  fi
+fi
+
+if [ $fail -ne 0 ]; then
+  echo
+  echo "Commit blocked. Fix the above, or commit with --no-verify if it's a false alarm."
+  exit 1
+fi

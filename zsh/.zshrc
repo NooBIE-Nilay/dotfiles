@@ -114,5 +114,11 @@ july() {
   ( cd "/Users/noobie-px/Documents/July" && claude "$@" )
 }
 
+# After fzf, so atuin owns Ctrl+R.
+eval "$(atuin init zsh --disable-up-arrow)"
+
+[[ -f ~/dotfiles-private/secrets.zsh ]] && source ~/dotfiles-private/secrets.zsh
+[[ -f ~/dotfiles/zsh/functions/init.zsh ]] && source ~/dotfiles/zsh/functions/init.zsh
+
 # zoxide's doctor check requires this to be the very last initialization in the file.
 eval "$(zoxide init zsh)"
