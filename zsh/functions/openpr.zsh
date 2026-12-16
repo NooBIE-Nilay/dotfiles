@@ -1,11 +1,12 @@
 openpr() {
-  if [[ $1 == (-h|--help) || ! $1 =~ 'github\.com/([^/]+)/([^/]+)/pull/([0-9]+)' ]]; then
+  local -a reply
+  if [[ $1 == (-h|--help) ]] || ! _gh_parse_pr_url "$1"; then
     print "Usage: openpr <github PR url>"
     print "Clones the repo into $(_short_path $DEV_REPOS)/<repo> if needed, then opens the PR in its own worktree (wt -p)"
     [[ $1 == (-h|--help) ]]
     return
   fi
-  local url=$1 owner=$match[1] repo=$match[2]
+  local url=$1 owner=$reply[1] repo=$reply[2]
   local dir=$DEV_REPOS/$repo
 
   if [[ ! -d $dir ]]; then

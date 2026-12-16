@@ -64,8 +64,8 @@ freeup --db          leftover Postgres databases of deleted checkouts and worktr
 freeup --db -c       pick which of those to drop (permanent), then confirm
 
 Never touched: Desktop, Documents, Movies, Music, Pictures, repos named *-before or *-after,
-the check folder, and anything a process has open. Protect more paths with
-FREEUP_KEEP=(~/some/folder ~/another) in .zshrc."
+the check folder, and anything a process has open. Protect more paths in .zshrc with
+FREEUP_KEEP=(~/some/folder ~/another) or FREEUP_KEEP=~/some/folder:~/another."
 }
 
 _freeup_size() {
@@ -101,7 +101,13 @@ _freeup_repos() {
 }
 
 _freeup_keep_paths() {
-  print -l ~/Desktop ~/Documents ~/Movies ~/Music ~/Pictures ${(s.:.)FREEUP_KEEP} $FREEUP_CHECK_DIR $_freeup_base
+  local -a keep
+  if [[ ${(t)FREEUP_KEEP} == array* ]]; then
+    keep=($FREEUP_KEEP)
+  else
+    keep=(${(s.:.)FREEUP_KEEP})
+  fi
+  print -l ~/Desktop ~/Documents ~/Movies ~/Music ~/Pictures ${keep/#\~/$HOME} $FREEUP_CHECK_DIR $_freeup_base
   [[ -s $_FREEUP_CONF/check_dir ]] && print -r -- "$(<$_FREEUP_CONF/check_dir)"
 }
 
@@ -118,11 +124,18 @@ _freeup_protected() {
 
 _freeup_load_open_files() {
   typeset -ga _freeup_open=(${(f)"$(lsof -nP -Fn 2>/dev/null | sed -n 's/^n\(\/.*\)/\1/p')"})
+  typeset -ga _freeup_cwds=(${(f)"$(lsof -nP -a -d cwd -Fn 2>/dev/null | sed -n 's/^n\(\/.*\)/\1/p')"})
 }
 
-# Errs towards "in use": anything open inside the path counts
+# Errs towards "in use": anything open inside the path; for node_modules also its checkout being worked in or served
 _freeup_in_use() {
-  (( ${_freeup_open[(Ie)$1]} || ${_freeup_open[(I)${(b)1}/*]} ))
+  (( ${_freeup_open[(Ie)$1]} || ${_freeup_open[(I)${(b)1}/*]} )) && return 0
+  [[ ${1:t} == node_modules ]] || return 1
+  local checkout port
+  checkout=$(git -C ${1:h} rev-parse --show-toplevel 2>/dev/null) || checkout=${1:h}
+  (( ${_freeup_cwds[(Ie)$checkout]} || ${_freeup_cwds[(I)${(b)checkout}/*]} )) && return 0
+  port=$(_wt_puma_port $checkout)
+  [[ -n $port && -n $(lsof -nP -iTCP:$port -sTCP:LISTEN -t 2>/dev/null) ]]
 }
 
 # Days since the repo was last worked on: newest of its HEAD log and its changed files
@@ -596,7 +609,7 @@ _freeup_typed() {
     sort -u
 }
 
-# One line per finding: verdict, method, target, name, why, KB, how it comes back.
+# One line per finding: verdict, method, target, name, why, KB, how it comes back, path.
 # verdict: likely (two signs agree), look (one sign), idle (projects). method: check, cask, brew, rm, show
 _freeup_unused_scan() {
   local t=$'\t' app name id added last why verdict data cask
@@ -653,6 +666,7 @@ _freeup_unused_scan() {
       name=${leaf:t}
       keg=${${:-$prefix/opt/$name}:A}
       [[ -d $keg ]] || continue
+      _freeup_in_use $keg && continue
       state=${${(M)services:#${(b)name}$t*}#*$t}
       [[ $state == started ]] && continue
       bins=($keg/bin/*(N:t))
@@ -777,7 +791,7 @@ _freeup_unused_scan() {
   for r in $rows; do
     fields=("${(@ps:\t:)r}")
     kb=${kb_of[$fields[6]]}
-    [[ -n $kb ]] && (( kb >= fields[8] )) && print -r -- "${(pj:\t:)fields[1,5]}$t$kb$t$fields[7]"
+    [[ -n $kb ]] && (( kb >= fields[8] )) && print -r -- "${(pj:\t:)fields[1,5]}$t$kb$t$fields[7]$t$fields[6]"
   done | sort -t $t -k6,6 -rn
 }
 
@@ -853,13 +867,19 @@ _freeup_unused_clean() {
   fi
 
   _freeup_load_open_files
-  local apps_dir=${FREEUP_APPS:-/Applications} failed=0 brewed= checked= trashed= parent ok
+  local apps_dir=${FREEUP_APPS:-/Applications} failed=0 brewed= checked= trashed= parent ok kind
   for i in $picked; do
     f=("${(@ps:\t:)items[i]}")
     case $f[2] in
-      # No --force or --ignore-dependencies: Homebrew refuses if something needs it
-      brew) brew uninstall --formula $f[3] && brewed=1 ;;
-      cask) brew uninstall --cask $f[3] && brewed=1 ;;
+      brew|cask)
+        if _freeup_in_use $f[8]; then
+          print "skipped (in use): $f[4]"
+          continue
+        fi
+        kind=--formula
+        [[ $f[2] == cask ]] && kind=--cask
+        # No --force or --ignore-dependencies: Homebrew refuses if something needs it
+        brew uninstall $kind $f[3] && brewed=1 ;;
       check|rm)
         if _freeup_in_use $f[3]; then
           print "skipped (in use): $f[4]"

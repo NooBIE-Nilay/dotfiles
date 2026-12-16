@@ -14,6 +14,10 @@ wt() {
     print -u2 "wt: pick one of -l, -p, -b, -c"
     return 1
   fi
+  if (( ${#o_dry} && ! ${#o_clean} )); then
+    print -u2 "wt: -n only goes with -c (wt -c -n lists what wt -c would remove)"
+    return 1
+  fi
 
   local scope=repo
   (( ${#o_all} )) && scope=all
@@ -33,12 +37,19 @@ wt() {
   local setup=yes root
   (( ${#o_nosetup} )) && setup=no
   if (( ${#o_pr} )); then
-    local arg=$o_pr[-1] number=$o_pr[-1]
-    if [[ $arg =~ '^https://github\.com/[^/]+/([^/]+)/pull/([0-9]+)' ]]; then
-      root=$DEV_REPOS/$match[1]
-      number=$match[2]
+    local arg=$o_pr[-1] number=$o_pr[-1] want slug
+    local -a reply
+    if _gh_parse_pr_url $arg; then
+      root=$DEV_REPOS/$reply[2]
+      number=$reply[3]
+      want=$reply[1]/$reply[2]
       if [[ ! -d $root/.git ]]; then
-        print -u2 "wt: $match[1] isn't cloned in $(_short_path $DEV_REPOS) (openpr <url> clones it)"
+        print -u2 "wt: $reply[2] isn't cloned in $(_short_path $DEV_REPOS) (openpr <url> clones it)"
+        return 1
+      fi
+      slug=$(_gh_slug $root)
+      if [[ ${(L)slug} != ${(L)want} ]]; then
+        print -u2 "wt: $(_short_path $root) is a clone of ${slug:-a repo with no GitHub origin}, not $want"
         return 1
       fi
     fi
@@ -106,34 +117,44 @@ _wt_pr() {
     return 1
   fi
   local -a f=("${(@ps:\t:)info}")
-  local branch=$f[1] dir=$WT_BASE/$repo-pr-$number existing
+  local branch=$f[1] dir existing
+  # A fork PR's head branch name (often main) means nothing here: it lives in pr-<n>
+  [[ $f[2] == true ]] && branch=pr-$number
   existing=$(_wt_find_branch $root $branch)
   if [[ -n $existing ]]; then
     print "→ #$number ($branch) is already checked out in $(_short_path $existing)"
-    cd $existing
+    cd $existing || return 1
     return 0
   fi
-  if [[ -d $dir ]]; then
-    print "→ $(_short_path $dir) already exists"
-    cd $dir
-    return 0
-  fi
+  dir=$(_wt_free_dir $WT_BASE/$repo-pr-$number)
 
   print "→ #$number $f[3]"
   if [[ $f[2] == true ]]; then
-    git -C $root fetch origin pull/$number/head:pr-$number || return 1
-    git -C $root worktree add $dir pr-$number || return 1
+    git -C $root fetch origin pull/$number/head:$branch || return 1
+    git -C $root worktree add $dir $branch || return 1
   else
     git -C $root fetch origin $branch || return 1
     if git -C $root show-ref --verify --quiet refs/heads/$branch; then
       git -C $root worktree add $dir $branch || return 1
-      git -C $dir merge --ff-only origin/$branch 2>/dev/null
+      git -C $dir merge --ff-only --quiet origin/$branch 2>/dev/null ||
+        print -u2 $'\e[33m'"wt: your local $branch has diverged from origin/$branch and wasn't updated: this isn't the PR's latest code"$'\e[0m'
     else
       git -C $root worktree add --track -b $branch $dir origin/$branch || return 1
     fi
   fi
-  cd $dir
+  cd $dir || return 1
   _wt_setup $root $setup
+}
+
+# <dir>, or <dir>-2, -3… when that folder is taken (_wt_find_branch already found this branch's own worktree)
+_wt_free_dir() {
+  local dir=$1 n=2
+  while [[ -e $dir || -L $dir ]]; do
+    dir=$1-$n
+    (( n++ ))
+  done
+  [[ $dir == $1 ]] || print -u2 "→ $(_short_path $1) belongs to another branch or repo, so using $(_short_path $dir)"
+  print -r -- $dir
 }
 
 _wt_branch() {
@@ -142,14 +163,11 @@ _wt_branch() {
   existing=$(_wt_find_branch $root $branch)
   if [[ -n $existing ]]; then
     print "→ $branch is already checked out in $(_short_path $existing)"
-    cd $existing
+    cd $existing || return 1
     return 0
   fi
-  local dir=$WT_BASE/$repo-${branch//[^A-Za-z0-9._-]##/-}
-  if [[ -d $dir ]]; then
-    cd $dir
-    return 0
-  fi
+  local dir
+  dir=$(_wt_free_dir $WT_BASE/$repo-${branch//[^A-Za-z0-9._-]##/-})
 
   git -C $root fetch origin --quiet
   if git -C $root show-ref --verify --quiet refs/heads/$branch; then
@@ -162,13 +180,15 @@ _wt_branch() {
     print "→ new branch $branch from $main"
     git -C $root worktree add --no-track -b $branch $dir $main || return 1
   fi
-  cd $dir
+  cd $dir || return 1
   _wt_setup $root $setup
 }
 
 # Run from inside the new worktree. Never copies .dev_launch.local: bin/setup reserves a fresh Puma port per worktree.
 _wt_setup() {
   local root=$1 setup=$2 f rel setup_ran=0
+  # neeto-cal-web's bin/setup drops the database, so never in the main checkout
+  _wt_root_of $PWD >/dev/null || return 1
   if [[ $setup == yes ]]; then
     for f in $root/.env*(N.) $root/playwright-tests/.env*(N.); do
       rel=${f#$root/}
@@ -251,7 +271,7 @@ _wt_pick() {
       _wt_delete $dir
       continue
     fi
-    cd $dir
+    cd $dir || return 1
     return 0
   done
 }
@@ -291,36 +311,94 @@ _wt_databases() {
   done <$dir/config/database.yml
 }
 
-# Why a worktree must be kept (uncommitted changes, commits not on GitHub), or nothing
+# Why a worktree must be kept (uncommitted changes, commits not on GitHub, git failing), or nothing
 _wt_keep_reason() {
   local dir=$1 pr_head=$2 changes unpushed
-  changes=$(git -C $dir status --porcelain 2>/dev/null | wc -l | tr -d ' ')
+  if ! changes=$(git -C $dir status --porcelain 2>/dev/null); then
+    print "git status fails in it"
+    return
+  fi
+  changes=${#${(f)changes}}
   (( changes > 0 )) && { print "$changes uncommitted change(s)"; return }
-  unpushed=$(_wt_unpushed $dir $pr_head)
+  if ! unpushed=$(_wt_unpushed $dir $pr_head); then
+    print "git can't tell which commits are on GitHub"
+    return
+  fi
   (( unpushed > 0 )) && print "$unpushed commit(s) not on GitHub"
 }
 
-# Removes one checked worktree, its branch when it has no commits of its own (else only a safe -d)
-# and the databases passed in
+# Git-ignored files that go with the folder, leaving out what's rebuilt or made per worktree anyway
+_wt_ignored_files() {
+  local entry
+  for entry in ${(0)"$(git -C $1 status --porcelain -z --ignored 2>/dev/null)"}; do
+    [[ $entry == '!! '* ]] || continue
+    entry=${${entry#'!! '}%/}
+    [[ $entry == (*/|)(node_modules|tmp|log|coverage|.dev_launch.local|.DS_Store)(/*|) ]] && continue
+    [[ $entry == (*/|)public/(packs|vite)* ]] && continue
+    print -r -- $entry
+  done
+}
+
+_wt_print_ignored() {
+  local label=$1 more=; shift
+  (( $# )) || return 0
+  (( $# > 8 )) && more=" and $(( $# - 8 )) more"
+  print "$label${(j:, :)argv[1,8]}$more (git-ignored, deleted with the folder)"
+}
+
+# Deletes the ~/.neeto/ports claim bin/setup left for the worktree's Puma port once its process is gone
+_wt_release_port() {
+  local dir=$1 port=$2 repo=${1:t} claim pid
+  [[ -n $port ]] || return 0
+  # Same folder name bin/launch uses: the neeto-*-web part of the checkout's path
+  [[ $dir =~ 'neeto-[A-Za-z0-9_]+-web' ]] && repo=$MATCH
+  claim=$HOME/.neeto/ports/$repo/puma-$port.pid
+  [[ -f $claim ]] || return 0
+  pid=$(<$claim)
+  # An empty claim is being written right now
+  [[ $pid == <1-> ]] || return 0
+  ps -p $pid >/dev/null 2>&1 && return 0
+  rm -f $claim && print "released Puma port $port"
+}
+
+# Removes one checked worktree, its branch when it has no commits of its own (else only a safe -d),
+# the databases passed in and its stale port claim. Fails when it keeps any of them.
 _wt_remove() {
-  local dir=$1 root=$2 branch=$3; shift 3
-  local main own db
+  local dir=$1 root=$2 branch=${3:-(detached)}; shift 3
+  local main own=0 db current port err flag deleted failed=0
+  current=$(git -C $dir branch --show-current 2>/dev/null) || { print -u2 "kept $(_short_path $dir): git can't read its branch"; return 1 }
+  if [[ ${current:-(detached)} != $branch ]]; then
+    print -u2 "kept $(_short_path $dir): it's on ${current:-a detached HEAD} now, not $branch"
+    return 1
+  fi
   main=$(git -C $root symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null) || main=origin/main
-  own=0
-  [[ -n $branch && $branch != '(detached)' ]] && own=$(git -C $dir rev-list --count $main..HEAD 2>/dev/null || print 1)
-  [[ ${PWD:A}/ == ${dir:A}/* ]] && cd $root
+  [[ $branch != '(detached)' ]] && own=$(git -C $dir rev-list --count $main..HEAD 2>/dev/null || print 1)
+  port=$(_wt_puma_port $dir)
+  if [[ ${PWD:A}/ == ${dir:A}/* ]]; then
+    cd $root || return 1
+  fi
   git -C $root worktree remove $dir || return 1
   print "removed $(_short_path $dir)"
-  if [[ -n $branch && $branch != ('(detached)'|main|master|${main#origin/}) ]]; then
-    if (( own == 0 )); then
-      git -C $root branch -D $branch >/dev/null 2>&1 && print "deleted branch $branch"
+  if [[ $branch != ('(detached)'|main|master|${main#origin/}) ]]; then
+    flag=-D deleted="deleted branch $branch"
+    (( own )) && flag=-d deleted="deleted branch $branch (merged)"
+    if err=$(git -C $root branch $flag $branch 2>&1 >/dev/null); then
+      print $deleted
     else
-      git -C $root branch -d $branch >/dev/null 2>&1 && print "deleted branch $branch (merged)"
+      print -u2 "kept branch $branch: ${${(f)err}[1]#error: }"
+      failed=1
     fi
   fi
   for db in "$@"; do
-    dropdb --if-exists $db 2>/dev/null && print "dropped database $db"
+    if dropdb --if-exists $db 2>/dev/null; then
+      print "dropped database $db"
+    else
+      print -u2 "kept database $db (still in use? freeup --db finds it later)"
+      failed=1
+    fi
   done
+  _wt_release_port $dir $port
+  return $failed
 }
 
 _wt_delete() {
@@ -334,7 +412,7 @@ _wt_delete() {
     sleep 2
     return 1
   fi
-  local -a dbs=("${(@f)$(_wt_databases $dir $root)}")
+  local -a dbs=("${(@f)$(_wt_databases $dir $root)}") ignored=(${(f)"$(_wt_ignored_files $dir)"})
   dbs=(${dbs:#})
 
   print
@@ -342,27 +420,21 @@ _wt_delete() {
   print "  folder:    the worktree folder"
   [[ -n $branch ]] && print "  branch:    $branch (deleted when it has no commits of its own)"
   (( ${#dbs} )) && print "  databases: ${(j:, :)dbs}"
+  _wt_print_ignored "  files:     " $ignored
   read -r "answer?Delete? [y/N] "
   if [[ $answer != [yY]* ]]; then
     print "Kept."
     return 0
   fi
   _wt_remove $dir $root "$branch" $dbs
+  local removed=$?
   sleep 1
+  return $removed
 }
 
 _wt_clean() {
   local scope=$1 mode=$2 d r state info reason
-  if [[ $mode != list ]]; then
-    if [[ $scope == all ]]; then
-      for d in $DEV_REPOS/*(N/); do
-        [[ -d $d/.git ]] && git -C $d worktree prune
-      done
-    else
-      git -C "$(_git_main_root || print .)" worktree prune
-    fi
-    print -u2 "Checking PR state of each worktree…"
-  fi
+  [[ $mode == list ]] || print -u2 "Checking PR state of each worktree…"
 
   local -a rows remove kept f
   rows=("${(@f)$(_wt_list $scope)}")
@@ -390,11 +462,12 @@ _wt_clean() {
     return 0
   fi
   local -a dbs
-  local root answer
+  local root answer failed=0
   print "Worktrees whose PR is merged or closed:"
   for r in $remove; do
     f=("${(@ps:\t:)r}")
     print "  ${(L)f[3]}  $(_short_path $f[1])  ($f[2])"
+    _wt_print_ignored "      files:     " ${(f)"$(_wt_ignored_files $f[1])"}
     root=$(_wt_root_of $f[1] 2>/dev/null) || continue
     dbs=("${(@f)$(_wt_databases $f[1] $root)}")
     dbs=(${dbs:#})
@@ -403,14 +476,22 @@ _wt_clean() {
   read -r "answer?Remove these ${#remove} worktree(s) with their databases? [y/N] "
   [[ $answer == [yY]* ]] || return 0
 
+  if [[ $scope == all ]]; then
+    for d in $DEV_REPOS/*(N/); do
+      [[ -d $d/.git ]] && git -C $d worktree prune
+    done
+  else
+    git -C "$(_git_main_root || print .)" worktree prune
+  fi
   for r in $remove; do
     f=("${(@ps:\t:)r}")
-    root=$(_wt_root_of $f[1]) || continue
+    root=$(_wt_root_of $f[1]) || { failed=1; continue }
     reason=$(_wt_keep_reason $f[1] $f[4])
-    [[ -z $reason ]] || { print -u2 "kept $(_short_path $f[1]): $reason"; continue }
+    [[ -z $reason ]] || { print -u2 "kept $(_short_path $f[1]): $reason"; failed=1; continue }
     dbs=("${(@f)$(_wt_databases $f[1] $root)}")
-    _wt_remove $f[1] $root "$f[2]" ${dbs:#}
+    _wt_remove $f[1] $root "$f[2]" ${dbs:#} || failed=1
   done
+  return $failed
 }
 
 _wt_completion() {
